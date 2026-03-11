@@ -160,6 +160,28 @@ class PipelineService:
             except Exception as e:
                 pipeline_info["input_assembly_error"] = str(e)
 
+            # Blend state (using Common Pipeline State Abstraction)
+            try:
+                pipeline_info["blend_state"] = self._get_blend_state(pipe)
+            except Exception as e:
+                pipeline_info["blend_state_error"] = str(e)
+
+            # Depth/Stencil state (Depth: API-specific native state, Stencil: common API)
+            try:
+                pipeline_info["depth_stencil_state"] = self._get_depth_stencil_state(
+                    pipe, controller, api
+                )
+            except Exception as e:
+                pipeline_info["depth_stencil_state_error"] = str(e)
+
+            # Rasterizer state (API-specific native state)
+            try:
+                pipeline_info["rasterizer_state"] = self._get_rasterizer_state(
+                    controller, api
+                )
+            except Exception as e:
+                pipeline_info["rasterizer_state_error"] = str(e)
+
             result["pipeline"] = pipeline_info
 
         self._invoke(callback)
@@ -204,6 +226,133 @@ class PipelineService:
             resources.append({"error": str(e)})
 
         return resources
+
+    def _get_blend_state(self, pipe):
+        """Get color blend state using Common Pipeline State Abstraction"""
+        blends = []
+        color_blends = pipe.GetColorBlends()
+        for cb in color_blends:
+            blend_entry = {
+                "enabled": cb.enabled,
+                "color_blend": {
+                    "source": str(cb.colorBlend.source),
+                    "destination": str(cb.colorBlend.destination),
+                    "operation": str(cb.colorBlend.operation),
+                },
+                "alpha_blend": {
+                    "source": str(cb.alphaBlend.source),
+                    "destination": str(cb.alphaBlend.destination),
+                    "operation": str(cb.alphaBlend.operation),
+                },
+                "write_mask": cb.writeMask,
+                "logic_operation_enabled": cb.logicOperationEnabled,
+                "logic_operation": str(cb.logicOperation),
+            }
+            blends.append(blend_entry)
+
+        return {
+            "independent_blend": pipe.IsIndependentBlendingEnabled(),
+            "blends": blends,
+        }
+
+    def _get_depth_stencil_state(self, pipe, controller, api):
+        """Get depth/stencil state (Depth: API-specific, Stencil: common API)"""
+        ds_state = {}
+
+        # Depth state - requires API-specific native state access
+        if api == rd.GraphicsAPI.D3D11:
+            ds = controller.GetD3D11PipelineState().outputMerger.depthStencilState
+            ds_state["depth_enable"] = ds.depthEnable
+            ds_state["depth_function"] = str(ds.depthFunction)
+            ds_state["depth_writes"] = ds.depthWrites
+        elif api == rd.GraphicsAPI.D3D12:
+            ds = controller.GetD3D12PipelineState().outputMerger.depthStencilState
+            ds_state["depth_enable"] = ds.depthEnable
+            ds_state["depth_function"] = str(ds.depthFunction)
+            ds_state["depth_writes"] = ds.depthWrites
+        elif api == rd.GraphicsAPI.OpenGL:
+            ds = controller.GetGLPipelineState().depthState
+            ds_state["depth_enable"] = ds.depthEnable
+            ds_state["depth_function"] = str(ds.depthFunction)
+            ds_state["depth_writes"] = ds.depthWrites
+        elif api == rd.GraphicsAPI.Vulkan:
+            ds = controller.GetVulkanPipelineState().depthStencil
+            ds_state["depth_enable"] = ds.depthTestEnable
+            ds_state["depth_function"] = str(ds.depthFunction)
+            ds_state["depth_writes"] = ds.depthWriteEnable
+        else:
+            raise ValueError("Unsupported API for depth state: %s" % str(api))
+
+        # Stencil state - using Common Pipeline State Abstraction
+        try:
+            front, back = pipe.GetStencilFaces()
+            ds_state["stencil_front"] = {
+                "function": str(front.function),
+                "pass_op": str(front.passOperation),
+                "fail_op": str(front.failOperation),
+                "depth_fail_op": str(front.depthFailOperation),
+                "compare_mask": front.compareMask,
+                "write_mask": front.writeMask,
+                "reference": front.reference,
+            }
+            ds_state["stencil_back"] = {
+                "function": str(back.function),
+                "pass_op": str(back.passOperation),
+                "fail_op": str(back.failOperation),
+                "depth_fail_op": str(back.depthFailOperation),
+                "compare_mask": back.compareMask,
+                "write_mask": back.writeMask,
+                "reference": back.reference,
+            }
+        except Exception as e:
+            ds_state["stencil_error"] = str(e)
+
+        return ds_state
+
+    def _get_rasterizer_state(self, controller, api):
+        """Get rasterizer state from API-specific native state"""
+        if api == rd.GraphicsAPI.D3D11:
+            rs = controller.GetD3D11PipelineState().rasterizer.state
+            return {
+                "cull_mode": str(rs.cullMode),
+                "fill_mode": str(rs.fillMode),
+                "front_ccw": rs.frontCCW,
+                "depth_bias": rs.depthBias,
+                "slope_scaled_depth_bias": rs.slopeScaledDepthBias,
+                "depth_bias_clamp": rs.depthBiasClamp,
+            }
+        elif api == rd.GraphicsAPI.D3D12:
+            rs = controller.GetD3D12PipelineState().rasterizer.state
+            return {
+                "cull_mode": str(rs.cullMode),
+                "fill_mode": str(rs.fillMode),
+                "front_ccw": rs.frontCCW,
+                "depth_bias": rs.depthBias,
+                "slope_scaled_depth_bias": rs.slopeScaledDepthBias,
+                "depth_bias_clamp": rs.depthBiasClamp,
+            }
+        elif api == rd.GraphicsAPI.OpenGL:
+            rs = controller.GetGLPipelineState().rasterizer.state
+            return {
+                "cull_mode": str(rs.cullMode),
+                "fill_mode": str(rs.fillMode),
+                "front_ccw": rs.frontCCW,
+                "depth_bias": rs.depthBias,
+                "slope_scaled_depth_bias": rs.slopeScaledDepthBias,
+                "depth_bias_clamp": rs.offsetClamp,
+            }
+        elif api == rd.GraphicsAPI.Vulkan:
+            rs = controller.GetVulkanPipelineState().rasterizer
+            return {
+                "cull_mode": str(rs.cullMode),
+                "fill_mode": str(rs.fillMode),
+                "front_ccw": rs.frontCCW,
+                "depth_bias": rs.depthBias,
+                "slope_scaled_depth_bias": rs.slopeScaledDepthBias,
+                "depth_bias_clamp": rs.depthBiasClamp,
+            }
+        else:
+            raise ValueError("Unsupported API for rasterizer state: %s" % str(api))
 
     def _get_stage_uavs(self, controller, pipe, stage, reflection):
         """Get unordered access views (UAVs) for a stage"""
